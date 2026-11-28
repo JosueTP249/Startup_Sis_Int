@@ -4,6 +4,7 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 using Frontedn_Posture_AI.Data;
 using Frontedn_Posture_AI.Models;
 using Frontedn_Posture_AI.Models.Entidades;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace Frontedn_Posture_AI.Controllers
 {
@@ -33,6 +34,7 @@ namespace Frontedn_Posture_AI.Controllers
         }
 
         [HttpPost("Clasificar")]
+        [EnableRateLimiting("LimiteEvaluacion")]
         public async Task<IActionResult> Clasificar([FromBody] PostureRequest payload)
         {
             if (payload?.Keypoints == null || payload.Keypoints.Count == 0)

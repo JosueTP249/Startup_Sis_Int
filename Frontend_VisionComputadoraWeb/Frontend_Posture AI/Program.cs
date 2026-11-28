@@ -1,6 +1,9 @@
 using Frontedn_Posture_AI.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.ML.OnnxRuntime;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -28,7 +31,39 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     // generar migraciones; la app no intentará conectarse.
     options.UseNpgsql(baseDatosHabilitada ? cadenaConexion : "Host=localhost;Database=postureai"));
 
+// 1. Permite leer la IP real del cliente detrás del balanceador de Google Cloud Run
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear(); 
+    options.KnownProxies.Clear();
+});
+
+// 2. Configura el Rate Limiter por IP
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.AddPolicy("LimiteEvaluacion", httpContext =>
+    {
+        var ipCliente = httpContext.Connection.RemoteIpAddress?.ToString() ?? "desconocida";
+
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: ipCliente,
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,                        // Máximo 5 peticiones
+                Window = TimeSpan.FromSeconds(1),       // Cada 1 segundo
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0                          // Rechaza de inmediato si se excede
+            });
+    });
+});
+
+
 var app = builder.Build();
+
+app.UseForwardedHeaders();
 
 // Aplicar migraciones pendientes al iniciar (crea las tablas y los datos semilla)
 if (baseDatosHabilitada)
@@ -65,8 +100,12 @@ app.UseAuthorization();
 
 
 app.UseStaticFiles();
-
 app.MapStaticAssets();
+
+// 2. Un solo UseRouting, seguido inmediatamente de UseRateLimiter
+app.UseRouting();
+app.UseRateLimiter();
+app.UseAuthorization();
 
 // Verificación rápida de la base de datos (útil durante el pitch)
 app.MapGet("/health/db", async (AppDbContext db, EstadoBaseDatos estado) =>
